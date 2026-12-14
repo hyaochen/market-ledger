@@ -54,9 +54,25 @@ export const CASH_NAV_ITEMS: readonly CashNavItem[] = [
     { key: "account", label: "帳號", href: "/cash/account", adminOnly: false },
 ];
 
-/** 員工 3 個項目、管理者 5 個。 */
-export function navItemsFor(isAdmin: boolean): CashNavItem[] {
-    return CASH_NAV_ITEMS.filter((item) => isAdmin || !item.adminOnly);
+/**
+ * 兩種工作模式（T-ML-041）：現金清點（原本的流程）與出貨回貨。
+ * 模式只由網址決定：/cash/shipment 底下是出貨回貨，其餘都是現金清點。
+ */
+export type CashMode = "cash" | "shipment";
+
+/** 各模式的「新增」與「歷史」入口；切換鈕與底部分頁都用這張表。 */
+export const CASH_MODE_HREFS: Record<CashMode, { entry: string; history: string }> = {
+    cash: { entry: "/cash", history: "/cash/history" },
+    shipment: { entry: "/cash/shipment", history: "/cash/shipment/history" },
+};
+
+/** 員工 3 個項目、管理者 5 個；mode 預設 cash（與以前完全相同），出貨回貨模式下「新增」「歷史」改指向出貨回貨。 */
+export function navItemsFor(isAdmin: boolean, mode: CashMode = "cash"): CashNavItem[] {
+    return CASH_NAV_ITEMS.filter((item) => isAdmin || !item.adminOnly).map((item) => {
+        if (mode === "shipment" && item.key === "entry") return { ...item, label: "出貨回貨", href: CASH_MODE_HREFS.shipment.entry };
+        if (mode === "shipment" && item.key === "history") return { ...item, href: CASH_MODE_HREFS.shipment.history };
+        return item;
+    });
 }
 
 /**
@@ -79,11 +95,25 @@ function underPath(path: string, base: string): boolean {
 export function activeNavKey(pathname: string): CashNavKey | null {
     const p = normalizeCashPath(pathname);
     if (p === "/") return "entry";
+    // 出貨回貨（T-ML-041）：新增頁算「新增」、歷史與詳情算「歷史」
+    if (underPath(p, "/shipment/history")) return "history";
+    if (underPath(p, "/shipment")) return "entry";
     if (underPath(p, "/history")) return "history";
     if (underPath(p, "/stats")) return "stats";
     if (underPath(p, "/admin")) return "admin";
     if (underPath(p, "/account")) return "account";
     return null;
+}
+
+/** 目前網址屬於哪個工作模式。 */
+export function activeCashMode(pathname: string): CashMode {
+    return underPath(normalizeCashPath(pathname), "/shipment") ? "shipment" : "cash";
+}
+
+/** 頂端的模式切換鈕只出現在「新增」與「歷史」這兩類頁面（含兩個模式），分析、管理、帳號頁不顯示。 */
+export function showsModeSwitch(pathname: string): boolean {
+    const k = activeNavKey(pathname);
+    return k === "entry" || k === "history";
 }
 
 export type AdminSubKey = "stats" | "alerts" | "checklist";

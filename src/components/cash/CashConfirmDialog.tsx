@@ -3,6 +3,7 @@
 import { useRef } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { LoaderCircle, TriangleAlert } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { btn } from "./ui";
 
 type Props = {
@@ -21,6 +22,9 @@ type Props = {
     pending?: boolean;
     error?: string | null;
     onConfirm: () => void;
+    /** 覆寫確認鈕與取消鈕的樣式（出貨回貨用 7:1 以上對比的大字按鈕）；沒給就維持原樣 */
+    confirmClassName?: string;
+    cancelClassName?: string;
 };
 
 /**
@@ -47,6 +51,8 @@ export default function CashConfirmDialog({
     pending = false,
     error = null,
     onConfirm,
+    confirmClassName,
+    cancelClassName,
 }: Props) {
     // 開啟前焦點在哪個按鈕，關閉後就還給它。
     // Radix 的 modal 只會把焦點還給 <Dialog.Trigger>；我們是用 open state 控制、沒有 Trigger，
@@ -99,7 +105,7 @@ export default function CashConfirmDialog({
                             type="button"
                             onClick={() => onOpenChange(false)}
                             disabled={pending}
-                            className={btn("secondary", "lg", "w-full")}
+                            className={btn("secondary", "lg", cn("w-full", cancelClassName))}
                         >
                             {cancelLabel}
                         </button>
@@ -108,7 +114,7 @@ export default function CashConfirmDialog({
                             onClick={onConfirm}
                             disabled={pending}
                             aria-busy={pending}
-                            className={btn(tone === "danger" ? "danger" : "primary", "lg", "w-full")}
+                            className={btn(tone === "danger" ? "danger" : "primary", "lg", cn("w-full", confirmClassName))}
                         >
                             {pending ? (
                                 <>

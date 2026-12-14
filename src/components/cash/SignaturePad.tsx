@@ -9,9 +9,11 @@ type Props = {
     label: string;
     value: string | null;
     onChange: (dataUrl: string | null) => void;
+    /** 大字版（出貨回貨表單用，T-ML-041）：只放大外殼的字級與按鈕，簽名 canvas 的邏輯完全不動。 */
+    large?: boolean;
 };
 
-export default function SignaturePad({ label, value, onChange }: Props) {
+export default function SignaturePad({ label, value, onChange, large = false }: Props) {
     const [open, setOpen] = useState(false);
 
     function handleClear() {
@@ -23,18 +25,19 @@ export default function SignaturePad({ label, value, onChange }: Props) {
     return (
         <div className="flex flex-col">
             <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="text-base font-bold text-stone-900">{label}</span>
+                <span className={large ? "text-xl font-bold text-stone-900" : "text-base font-bold text-stone-900"}>{label}</span>
                 {value ? (
-                    <span className="inline-flex items-center gap-1 text-[15px] font-bold text-emerald-800">
-                        <CircleCheck className="h-4 w-4" aria-hidden="true" />
+                    <span className={large ? "inline-flex items-center gap-1.5 text-xl font-bold text-emerald-900" : "inline-flex items-center gap-1 text-[15px] font-bold text-emerald-800"}>
+                        <CircleCheck className={large ? "h-6 w-6" : "h-4 w-4"} aria-hidden="true" />
                         已簽名
                     </span>
                 ) : null}
             </div>
             <div
                 className={
-                    "flex h-28 cursor-pointer select-none items-center justify-center rounded-xl border-2 bg-white transition-colors duration-150 motion-reduce:transition-none " +
-                    (value ? "border-solid border-emerald-700" : "border-dashed border-stone-500 active:bg-stone-100")
+                    (large ? "h-40 " : "h-28 ") +
+                    "flex cursor-pointer select-none items-center justify-center rounded-xl border-2 bg-white transition-colors duration-150 motion-reduce:transition-none " +
+                    (value ? "border-solid border-emerald-700" : "border-dashed border-stone-600 active:bg-stone-100")
                 }
                 onDoubleClick={() => setOpen(true)}
                 onClick={() => {
@@ -53,18 +56,18 @@ export default function SignaturePad({ label, value, onChange }: Props) {
                 {value ? (
                     <img src={value} alt={`${label}的簽名`} className="max-h-full max-w-full object-contain" />
                 ) : (
-                    <span className="inline-flex items-center gap-1.5 text-base font-semibold text-stone-700">
-                        <PenLine className="h-5 w-5" aria-hidden="true" />
+                    <span className={large ? "inline-flex items-center gap-2 text-2xl font-bold text-stone-900" : "inline-flex items-center gap-1.5 text-base font-semibold text-stone-700"}>
+                        <PenLine className={large ? "h-7 w-7" : "h-5 w-5"} aria-hidden="true" />
                         點一下開始簽名
                     </span>
                 )}
             </div>
             {value ? (
                 <div className="mt-2 grid grid-cols-2 gap-2">
-                    <button type="button" onClick={() => setOpen(true)} className={btn("secondary", "sm", "px-2")}>
+                    <button type="button" onClick={() => setOpen(true)} className={btn("secondary", large ? "lg" : "sm", large ? "px-2 text-xl" : "px-2")}>
                         重新簽名
                     </button>
-                    <button type="button" onClick={handleClear} className={btn("secondary", "sm", "px-2 text-red-800")}>
+                    <button type="button" onClick={handleClear} className={btn("secondary", large ? "lg" : "sm", large ? "px-2 text-xl text-red-900" : "px-2 text-red-800")}>
                         清除
                     </button>
                 </div>
@@ -72,6 +75,7 @@ export default function SignaturePad({ label, value, onChange }: Props) {
 
             {open && (
                 <SignatureModal
+                    large={large}
                     label={label}
                     initialValue={value}
                     onClose={() => setOpen(false)}
@@ -90,7 +94,9 @@ function SignatureModal({
     initialValue,
     onClose,
     onDone,
+    large = false,
 }: {
+    large?: boolean;
     label: string;
     initialValue: string | null;
     onClose: () => void;
@@ -380,7 +386,7 @@ function SignatureModal({
                     type="button"
                     onClick={onClose}
                     aria-label="取消並關閉簽名"
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-stone-700 text-white transition-colors duration-150 hover:bg-stone-600 active:bg-stone-800 motion-reduce:transition-none"
+                    className={(large ? "h-14 w-14 " : "h-11 w-11 ") + "flex shrink-0 items-center justify-center rounded-full bg-stone-700 text-white transition-colors duration-150 hover:bg-stone-600 active:bg-stone-800 motion-reduce:transition-none"}
                 >
                     <X className="h-6 w-6" aria-hidden="true" />
                 </button>

@@ -11,6 +11,7 @@ import {
     type LucideIcon,
 } from "lucide-react";
 import {
+    activeCashMode,
     activeNavKey,
     identityLine,
     navItemsFor,
@@ -19,6 +20,7 @@ import {
 } from "@/lib/cash-ui";
 import { cn } from "@/lib/utils";
 import CashLogo from "./CashLogo";
+import CashModeSwitch from "./CashModeSwitch";
 import CashLogoutButton from "./CashLogoutButton";
 
 const NAV_ICONS: Record<CashNavKey, LucideIcon> = {
@@ -46,7 +48,8 @@ type Props = {
 export default function CashShell({ user, children }: Props) {
     const pathname = usePathname() ?? "";
     const active = activeNavKey(pathname);
-    const items = navItemsFor(user.isAdmin);
+    // 出貨回貨模式下，底部分頁的「新增」「歷史」改指向出貨回貨（T-ML-041）；其餘模式與以前完全相同
+    const items = navItemsFor(user.isAdmin, activeCashMode(pathname));
     const stall = user.locationName ?? "未指派攤位";
     const who = identityLine(user.displayName, user.isAdmin);
 
@@ -117,6 +120,7 @@ export default function CashShell({ user, children }: Props) {
                 id="cash-main"
                 className="mx-auto w-full max-w-3xl flex-1 pb-nav-safe md:pb-10 print:max-w-none print:p-0"
             >
+                <CashModeSwitch />
                 {children}
             </main>
 

@@ -35,6 +35,7 @@ model Tenant {
   systemConfigs  SystemConfig[]
   cashCounts     CashCount[]
   checklistItems ChecklistItem[]
+  shipmentCounts ShipmentCount[]
 }
 
 // 使用者模型 - 用於身份驗證和權限管理
@@ -271,6 +272,7 @@ model Location {
   revenues Revenue[]
   users    User[] // 在此場所工作的員工
   cashCounts CashCount[]
+  shipmentCounts ShipmentCount[]
 
   @@unique([name, tenantId])
   @@index([tenantId])
@@ -385,6 +387,44 @@ model CashCount {
   @@index([attendantId])
   @@index([tenantId])
   @@index([tenantId, date])
+}
+
+// ──────────────────────────────────────────────────────────────────────────
+// ShipmentCount（T-ML-041）— 出貨／回貨清點。每個攤位每天一筆，出貨與回貨分兩次送出。
+// 只新增表：production 啟動時的 prisma db push 會自動建立，不影響任何既有表。
+// ──────────────────────────────────────────────────────────────────────────
+model ShipmentCount {
+  id         String   @id @default(cuid())
+  date       DateTime // 該天日期（純日期；與 CashCount 同一套 parseLocalDate 語意）
+  tenantId   String
+  locationId String
+  weather    String?
+  note       String?
+
+  // 出廚房（出貨）
+  outItemsJson        String? // JSON array: [{"code","name","qty","weight"}]
+  outSignatureDataUrl String? // 出貨人簽名
+  outById             String? // 出貨人 user.id（不設外鍵，避免動到 User）
+  outByName           String? // 當下的姓名快照
+  outReceiverName     String? // 點收人姓名
+  outSubmittedAt      DateTime?
+
+  // 回廚房（回貨）
+  backItemsJson        String?
+  backSignatureDataUrl String? // 回貨點收人簽名
+  backById             String?
+  backByName           String?
+  backSubmittedAt      DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant   Tenant   @relation(fields: [tenantId], references: [id])
+  location Location @relation(fields: [locationId], references: [id])
+
+  @@unique([tenantId, locationId, date])
+  @@index([tenantId, date])
+  @@index([locationId, date])
 }
 
 // 動作清單（admin 可 CRUD）— 例：「瓦斯兩桶」「錢盒櫃要上鎖」
