@@ -6,12 +6,14 @@ import {
     countFilledFixed,
     draftHasContent,
     emptyDraft,
+    findUnsentDrafts,
     formatQty,
     formatWeight,
     normalizeDecimalText,
     parseDraft,
     parseShipmentNumber,
     parseStoredRows,
+    resolveShipmentDate,
     sanitizeQtyInput,
     sanitizeWeightInput,
     shipmentDraftKey,
@@ -188,6 +190,45 @@ test("草稿：有沒有內容、解析壞資料與版本不符", () => {
     assert.deepEqual(Object.keys(round!.items), ["zhujiao"]);
     assert.equal(round!.otherNames["other-1"], "滷鵪鶉蛋");
     assert.equal(round!.receiverName, "王小明");
+});
+
+test("補送日期：只接受過去 14 天內的真實日期，其他回今天", () => {
+    const today = "2026-12-19";
+    assert.equal(resolveShipmentDate("2026-12-18", today), "2026-12-18");
+    assert.equal(resolveShipmentDate("2026-12-05", today), "2026-12-05");
+    assert.equal(resolveShipmentDate("2026-12-31", "2027-01-02"), "2026-12-31");
+    for (const bad of ["2026-12-04", "2026-12-20", "2026-02-31", "昨天", "", undefined, ["2026-12-18"]]) {
+        assert.equal(resolveShipmentDate(bad, today), today);
+    }
+});
+
+test("未送出的舊草稿：只找自己帳號與攤位、過去日期、有填數字或有簽名的", () => {
+    const today = "2026-12-19";
+    const draft = (over: object) => JSON.stringify({ ...emptyDraft(), ...over });
+    const filled = draft({ items: { zhujiao: { qty: "2", weight: "" }, jiaoku: { qty: "", weight: "3.5" } } });
+    const key = (date: string, phase: "out" | "back", user = "u1", loc = "loc-屏東") => shipmentDraftKey(user, loc, date, phase);
+    const found = findUnsentDrafts(
+        [
+            [key("2026-12-17", "back"), filled],
+            [key("2026-12-18", "back"), draft({ signature: "data:image/png;base64,xxxx" })],
+            [key("2026-12-18", "out"), filled],
+            [key("2026-12-19", "out"), filled], // 今天的由表單自己還原
+            [key("2026-12-01", "out"), filled], // 太舊
+            [key("2026-12-16", "out"), draft({ weather: "晴天" })], // 只有天氣
+            [key("2026-12-15", "out"), "壞掉的資料"],
+            [key("2026-12-18", "out", "u2"), filled],
+            [key("2026-12-18", "out", "u1", "loc-潮州"), filled],
+            ["別的東西", filled],
+        ],
+        "u1",
+        "loc-屏東",
+        today,
+    );
+    assert.deepEqual(found, [
+        { date: "2026-12-18", phase: "out", itemCount: 2 },
+        { date: "2026-12-18", phase: "back", itemCount: 0 },
+        { date: "2026-12-17", phase: "back", itemCount: 2 },
+    ]);
 });
 
 test("已填幾項只算固定品項", () => {

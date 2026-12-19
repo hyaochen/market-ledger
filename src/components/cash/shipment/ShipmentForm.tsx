@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import Link from "next/link";
+import { unstable_rethrow } from "next/navigation";
 import { CircleCheck, Info, RotateCcw, TriangleAlert } from "lucide-react";
-import { submitShipment } from "@/app/actions/shipment";
-import { formatDateWithWeekday } from "@/lib/cash-ui";
+import { submitShipment, type SubmitShipmentResult } from "@/app/actions/shipment";
+import { CASH_MODE_HREFS, formatDateWithWeekday, formatMonthDayWeekday } from "@/lib/cash-ui";
 import {
     RECEIVER_NAME_MAX,
     SHIPMENT_NOTE_MAX,
@@ -12,6 +14,7 @@ import {
     countFilledFixed,
     draftHasContent,
     emptyDraft,
+    findUnsentDrafts,
     formatQty,
     formatWeight,
     parseDraft,
@@ -25,6 +28,7 @@ import {
     type ShipmentDraftField,
     type ShipmentPhase,
     type ShipmentRow,
+    type UnsentDraft,
 } from "@/lib/shipment-logic";
 import {
     SHIPMENT_GROUP_LABELS,
@@ -64,10 +68,14 @@ export type ShipmentInitial = {
 };
 
 type Props = {
+    /** 這張表的日期 YYYY-MM-DD；平常等於 today，補送前幾天的草稿時是那一天 */
+    date: string;
     today: string; // YYYY-MM-DD（台北）
     userId: string;
     locationId: string;
     locationName: string;
+    /** 一進來先開哪個分頁（補送連結會指定） */
+    initialPhase?: ShipmentPhase;
     initial: ShipmentInitial;
 };
 
@@ -198,12 +206,21 @@ function collectRows(form: FormState, allCodes: readonly string[]): RowCheck {
     return { rows, errors, firstErrorCode };
 }
 
-export default function ShipmentForm({ today, userId, locationId, locationName, initial }: Props) {
+function FieldError({ children }: { children: React.ReactNode }) {
+    return (
+        <p className="mt-2 flex items-start gap-2 text-xl font-bold text-red-900">
+            <TriangleAlert className="mt-0.5 h-6 w-6 shrink-0" aria-hidden="true" />
+            {children}
+        </p>
+    );
+}
+
+export default function ShipmentForm({ date, today, userId, locationId, locationName, initialPhase = "out", initial }: Props) {
     const fixedItems = useMemo(() => itemsForLocation(locationId), [locationId]);
     const fixedCodes = useMemo(() => fixedItems.map((i) => i.code), [fixedItems]);
     const allCodes = useMemo(() => [...fixedCodes, ...SHIPMENT_OTHER_CODES], [fixedCodes]);
 
-    const [phase, setPhase] = useState<ShipmentPhase>("out");
+    const [phase, setPhase] = useState<ShipmentPhase>(initialPhase);
     const [saved, setSaved] = useState<{ out: SavedPhase | null; back: SavedPhase | null }>({
         out: initial.out,
         back: initial.back,
@@ -215,7 +232,14 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
     const formsRef = useRef(forms);
     const [restored, setRestored] = useState<Record<ShipmentPhase, number | null>>({ out: null, back: null });
     const [errors, setErrors] = useState<Record<string, string>>({});
-    const [topError, setTopError] = useState<string | null>(null);
+    // 送出被擋下的原因。畫在固定底部列（送出鈕正上方）：表單很長，畫在頁首的話
+    // 人在最下面簽名時完全看不到，會以為已經送出（2026-12-19 現場就是這樣漏掉紀錄）。
+    const [submitBlocked, setSubmitBlocked] = useState<string | null>(null);
+    const [receiverError, setReceiverError] = useState(false);
+    const [signatureError, setSignatureError] = useState(false);
+    /** 有改過但還沒送出（含還原的草稿） */
+    const [dirty, setDirty] = useState<Record<ShipmentPhase, boolean>>({ out: false, back: false });
+    const [unsent, setUnsent] = useState<UnsentDraft[]>([]);
     const [okMessage, setOkMessage] = useState<string | null>(null);
     const [confirmOpen, setConfirmOpen] = useState(false);
     const [pendingRows, setPendingRows] = useState<ShipmentRow[]>([]);
@@ -226,7 +250,8 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
     const timers = useRef<Record<ShipmentPhase, number | undefined>>({ out: undefined, back: undefined });
     const composing = useRef(false);
 
-    const keyFor = (p: ShipmentPhase) => shipmentDraftKey(userId, locationId, today, p);
+    const keyFor = (p: ShipmentPhase) => shipmentDraftKey(userId, locationId, date, p);
+    const isCatchUp = date !== today;
 
     // 1. 掛載後從 localStorage 還原兩個階段的草稿
     useEffect(() => {
@@ -246,6 +271,19 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
         formsRef.current = nextForms;
         setForms(nextForms);
         setRestored(nextRestored);
+        setDirty({ out: nextRestored.out !== null, back: nextRestored.back !== null });
+        // 補送頁開著時，草稿都屬於那一天；只有在今天的頁面才提醒前幾天沒送出的
+        if (!isCatchUp) {
+            try {
+                const ls = window.localStorage;
+                const entries = Array.from({ length: ls.length }, (_, i) => ls.key(i))
+                    .filter((k): k is string => k !== null)
+                    .map((k) => [k, ls.getItem(k)] as const);
+                setUnsent(findUnsentDrafts(entries, userId, locationId, today));
+            } catch {
+                // 同上：讀不到就不提醒
+            }
+        }
         const t = timers.current;
         return () => {
             for (const p of PHASES) window.clearTimeout(t[p]);
@@ -279,7 +317,17 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
         const next = fn(formsRef.current[p]);
         formsRef.current = { ...formsRef.current, [p]: next };
         setForms(formsRef.current);
+        setDirty((d) => (d[p] ? d : { ...d, [p]: true }));
+        setSubmitBlocked(null);
+        setOkMessage(null);
         scheduleSave(p, next);
+    }
+
+    function clearProblems() {
+        setSubmitBlocked(null);
+        setErrors({});
+        setReceiverError(false);
+        setSignatureError(false);
     }
 
     const form = forms[phase];
@@ -474,8 +522,10 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
         const check = collectRows(form, allCodes);
         const problems: string[] = [];
         if (check.firstErrorCode) problems.push("有品項的數字或品名需要修正（紅色框）");
-        if (phase === "out" && form.receiverName.trim() === "") problems.push("請填寫點收人姓名");
-        if (!form.signature) problems.push(phase === "out" ? "請出貨人簽名" : "請回貨點收人簽名");
+        const noReceiver = phase === "out" && form.receiverName.trim() === "";
+        const noSignature = !form.signature;
+        if (noReceiver) problems.push("請填寫點收人姓名");
+        if (noSignature) problems.push(phase === "out" ? "請出貨人簽名" : "請回貨點收人簽名");
         if (!check.firstErrorCode && check.rows.length === 0) problems.push("請至少填寫一個品項");
         if (!check.firstErrorCode && check.rows.length > 0) {
             // 與 server 同一套驗證，client 先擋一次
@@ -483,15 +533,17 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
             if (!v.ok) problems.push(v.error);
         }
         setErrors(check.errors);
+        setReceiverError(noReceiver);
+        setSignatureError(noSignature);
         if (problems.length > 0) {
-            setTopError(problems.join("。") + "。");
+            setSubmitBlocked(problems.join("。") + "。");
             const target = check.firstErrorCode
                 ? document.getElementById(`ship-card-${check.firstErrorCode}`)
                 : document.getElementById("ship-sign-area");
             window.setTimeout(() => target?.scrollIntoView({ block: "center", behavior: "smooth" }), 0);
             return;
         }
-        setTopError(null);
+        setSubmitBlocked(null);
         setPendingRows(check.rows);
         setConfirmOpen(true);
     }
@@ -499,22 +551,35 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
     function handleConfirm() {
         const p = phase;
         const f = formsRef.current[p];
+        setSubmitError(null);
         startTransition(async () => {
-            const res = await submitShipment({
-                phase: p,
-                date: today,
-                items: pendingRows,
-                weather: f.weather,
-                note: f.note,
-                signatureDataUrl: f.signature ?? "",
-                receiverName: f.receiverName,
-            });
+            let res: SubmitShipmentResult;
+            try {
+                res = await submitShipment({
+                    phase: p,
+                    date,
+                    items: pendingRows,
+                    weather: f.weather,
+                    note: f.note,
+                    signatureDataUrl: f.signature ?? "",
+                    receiverName: f.receiverName,
+                });
+            } catch (e) {
+                // 登入過期時的 redirect 也是用丟例外實作的，要交還給 Next
+                unstable_rethrow(e);
+                // 斷線：不接住的話整頁會變成英文錯誤畫面。重送是覆蓋同一筆，不會重複。
+                setSubmitError(
+                    "連線中斷，沒有收到存檔結果。內容還留在這支手機裡，請確認網路後再按一次「確認送出」（不會重複記）。一直不行的話，請重新整理頁面再送。",
+                );
+                return;
+            }
             if (!res.success) {
                 setSubmitError(res.error);
                 return;
             }
             clearDraftFor(p);
             setRestored((r) => ({ ...r, [p]: null }));
+            setDirty((d) => ({ ...d, [p]: false }));
             setSaved((s) => ({
                 ...s,
                 [p]: {
@@ -525,7 +590,7 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
             }));
             setConfirmOpen(false);
             setSubmitError(null);
-            setOkMessage(`${PHASE_SHORT[p]}已送出（${res.itemCount} 項${res.overwritten ? "，已覆蓋原本的內容" : ""}）`);
+            setOkMessage(`${isCatchUp ? `${formatMonthDayWeekday(date)} ` : ""}${PHASE_SHORT[p]}已送出（${res.itemCount} 項${res.overwritten ? "，已覆蓋原本的內容" : ""}）`);
             window.scrollTo({ top: 0, behavior: "smooth" });
         });
     }
@@ -537,7 +602,17 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
         formsRef.current = { ...formsRef.current, [p]: fresh };
         setForms(formsRef.current);
         setRestored((r) => ({ ...r, [p]: null }));
-        setErrors({});
+        setDirty((d) => ({ ...d, [p]: false }));
+        clearProblems();
+    }
+
+    /** 確認框被關掉（取消、點旁邊）：明講還沒存。送出成功時是直接 setConfirmOpen(false)，不會走到這裡。 */
+    function handleConfirmOpenChange(next: boolean) {
+        setConfirmOpen(next);
+        if (!next) {
+            setSubmitError(null);
+            setSubmitBlocked(`要存檔請按「${submitLabel}」，再按「確認送出」。`);
+        }
     }
 
     const grouped = SHIPMENT_GROUP_ORDER.map((g) => ({
@@ -550,11 +625,42 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
     }));
 
     const alreadySubmitted = !!saved[phase];
+    const submitLabel = alreadySubmitted ? `重送${PHASE_SHORT[phase]}` : `送出${PHASE_SHORT[phase]}`;
+    const sent = alreadySubmitted && !dirty[phase];
+    const sentLabel = sent ? `已送出 ${saved[phase]!.submittedAtLabel.slice(11)}` : alreadySubmitted ? "修改還沒送出" : "尚未送出";
     const total = fixedCodes.length;
     const pct = total > 0 ? Math.round((filledFixed / total) * 100) : 0;
 
     return (
-        <div ref={formRef} className="space-y-4 px-4 pb-48 pt-4 md:pb-40 md:pt-6">
+        <div ref={formRef} className={cn("space-y-4 px-4 pt-4 md:pt-6", submitBlocked ? "pb-96 md:pb-80" : "pb-48 md:pb-40")}>
+            {isCatchUp ? (
+                <div className="rounded-2xl border-2 border-amber-800 bg-amber-100 p-4 text-xl text-amber-950">
+                    <p className="flex items-start gap-2 font-bold">
+                        <Info className="mt-0.5 h-6 w-6 shrink-0" aria-hidden="true" />
+                        正在補送 {formatMonthDayWeekday(date)} 的資料，不是今天的。
+                    </p>
+                    <Link href={CASH_MODE_HREFS.shipment.entry} className={cn(S_BTN_SECONDARY, "mt-3 w-full")}>
+                        回到今天
+                    </Link>
+                </div>
+            ) : null}
+            {unsent.length > 0 ? (
+                <div role="status" className="rounded-2xl border-2 border-red-800 bg-red-50 p-4 text-xl text-red-900">
+                    <p className="flex items-start gap-2 font-bold">
+                        <TriangleAlert className="mt-0.5 h-6 w-6 shrink-0" aria-hidden="true" />
+                        這支手機有以前填好、還沒送出的資料：
+                    </p>
+                    {unsent.map((u) => (
+                        <Link
+                            key={`${u.date}:${u.phase}`}
+                            href={`${CASH_MODE_HREFS.shipment.entry}?date=${u.date}&phase=${u.phase}`}
+                            className={cn(S_BTN_SECONDARY, "mt-3 w-full py-2 text-center")}
+                        >
+                            補送 {formatMonthDayWeekday(u.date)} {PHASE_SHORT[u.phase]}（{u.itemCount} 項）
+                        </Link>
+                    ))}
+                </div>
+            ) : null}
             {/* 兩個大分頁：出廚房 / 回廚房 */}
             <div role="tablist" aria-label="出貨或回貨" className="grid grid-cols-2 gap-2">
                 {PHASES.map((p) => {
@@ -570,9 +676,8 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
                             aria-controls="ship-panel"
                             onClick={() => {
                                 setPhase(p);
-                                setTopError(null);
                                 setOkMessage(null);
-                                setErrors({});
+                                clearProblems();
                             }}
                             className={cn(
                                 "flex min-h-20 flex-col items-center justify-center rounded-2xl border-2 px-2 py-2 text-center transition-colors duration-150 motion-reduce:transition-none",
@@ -605,15 +710,6 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
                         {okMessage}
                     </p>
                 ) : null}
-                {topError ? (
-                    <p
-                        role="alert"
-                        className="flex items-start gap-2 rounded-2xl border-2 border-red-800 bg-red-50 p-4 text-xl font-bold text-red-900"
-                    >
-                        <TriangleAlert className="mt-0.5 h-6 w-6 shrink-0" aria-hidden="true" />
-                        {topError}
-                    </p>
-                ) : null}
                 {restored[phase] ? (
                     <div className="rounded-2xl border-2 border-amber-800 bg-amber-100 p-4 text-xl text-amber-950">
                         <p className="flex items-start gap-2 font-bold">
@@ -635,13 +731,13 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
                 {alreadySubmitted ? (
                     <p className="flex items-start gap-2 rounded-2xl border-2 border-stone-600 bg-white p-4 text-xl text-stone-900">
                         <Info className="mt-0.5 h-6 w-6 shrink-0" aria-hidden="true" />
-                        {PHASE_SHORT[phase]}今天已送出過，現在顯示的是已送出的內容。修改後再送出會覆蓋，並需要重新簽名。
+                        {PHASE_SHORT[phase]}{isCatchUp ? "那天" : "今天"}已送出過，現在顯示的是已送出的內容。修改後再送出會覆蓋，並需要重新簽名。
                     </p>
                 ) : null}
 
                 {/* 表頭：日期、攤位、天氣 */}
                 <section className={S_CARD} aria-label="表頭">
-                    <p className="text-2xl font-extrabold text-stone-900">{formatDateWithWeekday(today)}</p>
+                    <p className="text-2xl font-extrabold text-stone-900">{formatDateWithWeekday(date)}</p>
                     <p className="mt-1 text-xl text-stone-900">
                         洪記軒滷味　<b>{locationName}</b>
                     </p>
@@ -709,19 +805,33 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
                                 maxLength={RECEIVER_NAME_MAX}
                                 placeholder="收貨的人"
                                 value={form.receiverName}
-                                onChange={(e) => update("out", (f) => ({ ...f, receiverName: e.target.value }))}
+                                aria-invalid={receiverError || undefined}
+                                onChange={(e) => {
+                                    update("out", (f) => ({ ...f, receiverName: e.target.value }));
+                                    setReceiverError(false);
+                                }}
                                 onKeyDown={handleEnter}
                                 onFocus={selectAll}
-                                className={S_INPUT}
+                                className={cn(S_INPUT, receiverError && S_INPUT_ERR)}
                             />
+                            {receiverError ? <FieldError>還沒填點收人姓名</FieldError> : null}
                         </div>
                     ) : null}
-                    <SignaturePad
-                        large
-                        label={phase === "out" ? "出貨人簽名" : "回貨點收人簽名"}
-                        value={form.signature}
-                        onChange={(v) => update(phase, (f) => ({ ...f, signature: v || null }))}
-                    />
+                    <div>
+                        <SignaturePad
+                            large
+                            label={phase === "out" ? "出貨人簽名" : "回貨點收人簽名"}
+                            value={form.signature}
+                            onChange={(v) => {
+                                update(phase, (f) => ({ ...f, signature: v || null }));
+                                setSignatureError(false);
+                            }}
+                        />
+                        {signatureError ? <FieldError>還沒簽名</FieldError> : null}
+                    </div>
+                    {sent ? null : (
+                        <p className="text-xl font-bold text-stone-900">簽完名還沒存檔，請按下面的「{submitLabel}」。</p>
+                    )}
                 </section>
             </div>
 
@@ -736,14 +846,22 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
                 )}
             >
                 <div className="mx-auto max-w-3xl px-4 pb-2 pt-2">
+                    {submitBlocked ? (
+                        <p
+                            role="alert"
+                            className="mb-2 flex items-start gap-2 rounded-xl border-2 border-red-800 bg-red-50 p-3 text-xl font-bold leading-snug text-red-900"
+                        >
+                            <TriangleAlert className="mt-0.5 h-6 w-6 shrink-0" aria-hidden="true" />
+                            <span>還沒送出：{submitBlocked}</span>
+                        </p>
+                    ) : null}
                     <div className="flex items-center gap-3">
                         <div className="min-w-0 flex-1">
                             <p className="text-xl font-extrabold leading-tight text-stone-900">
-                                已填 {filledFixed}／{total} 項
+                                已填 {filledFixed}／{total} 項{filledOther > 0 ? `＋自填 ${filledOther}` : ""}
                             </p>
-                            <p className="truncate text-xl leading-tight text-stone-800">
-                                {PHASE_SHORT[phase]}
-                                {filledOther > 0 ? `＋自填 ${filledOther} 項` : ""}
+                            <p data-sent={sent} className={cn("text-xl font-bold leading-tight", sent ? "text-emerald-900" : "text-red-900")}>
+                                {sentLabel}
                             </p>
                         </div>
                         <button
@@ -752,7 +870,7 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
                             disabled={isPending}
                             className={cn(S_BTN_PRIMARY, "shrink-0 px-5")}
                         >
-                            {alreadySubmitted ? `重送${PHASE_SHORT[phase]}` : `送出${PHASE_SHORT[phase]}`}
+                            {submitLabel}
                         </button>
                     </div>
                     <div
@@ -770,19 +888,25 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
 
             <CashConfirmDialog
                 open={confirmOpen}
-                onOpenChange={setConfirmOpen}
+                onOpenChange={handleConfirmOpenChange}
                 title={`確認送出${PHASE_SHORT[phase]}？`}
                 confirmLabel="確認送出"
                 pendingLabel="送出中…"
                 pending={isPending}
-                error={submitError}
                 onConfirm={handleConfirm}
                 confirmClassName={S_BTN_PRIMARY_DIALOG}
                 cancelClassName={S_BTN_SECONDARY_DIALOG}
             >
-                <p className="mb-2 text-xl text-stone-900">共 {pendingRows.length} 項，請核對後按「確認送出」。</p>
+                {submitError ? (
+                    <p role="alert" className="mb-3 rounded-xl border-2 border-red-800 bg-red-50 p-3 text-xl font-bold leading-snug text-red-900">
+                        {submitError}
+                    </p>
+                ) : null}
+                <p className="mb-2 text-xl text-stone-900">
+                    共 {pendingRows.length} 項，核對後按「確認送出」<b>才會存檔</b>。
+                </p>
                 <ul
-                    className="max-h-[40vh] overflow-y-auto rounded-xl border-2 border-stone-300 bg-stone-50 p-2"
+                    className={cn("overflow-y-auto rounded-xl border-2 border-stone-300 bg-stone-50 p-2", submitError ? "max-h-[18vh]" : "max-h-[40vh]")}
                     aria-label="送出的品項"
                 >
                     {pendingRows.map((r) => {
@@ -799,7 +923,7 @@ export default function ShipmentForm({ today, userId, locationId, locationName, 
                     })}
                 </ul>
                 {alreadySubmitted ? (
-                    <p className="mt-3 text-xl font-bold text-red-900">這會覆蓋今天已送出的{PHASE_SHORT[phase]}。</p>
+                    <p className="mt-3 text-xl font-bold text-red-900">這會覆蓋{isCatchUp ? "那天" : "今天"}已送出的{PHASE_SHORT[phase]}。</p>
                 ) : null}
             </CashConfirmDialog>
         </div>

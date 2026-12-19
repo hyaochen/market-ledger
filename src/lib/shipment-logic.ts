@@ -290,6 +290,56 @@ export function parseDraft(raw: string | null | undefined): ShipmentDraft | null
     }
 }
 
+/** 幾天內沒送出的草稿還能補送（更早的不再提示，但不會刪）。 */
+export const SHIPMENT_CATCHUP_DAYS = 14;
+
+/** a 到 b 相差幾天（b - a）；不是真實存在的 YYYY-MM-DD 回 null。 */
+function isoDayDiff(a: string, b: string): number | null {
+    const ms = (iso: string): number | null => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+        const t = Date.parse(`${iso}T00:00:00Z`);
+        return Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== iso ? null : t;
+    };
+    const x = ms(a);
+    const y = ms(b);
+    return x === null || y === null ? null : Math.round((y - x) / 86_400_000);
+}
+
+/** 網址 ?date= 指定的補送日期：只接受過去 SHIPMENT_CATCHUP_DAYS 天內，其他一律回今天。 */
+export function resolveShipmentDate(param: unknown, today: string): string {
+    if (typeof param !== "string") return today;
+    const diff = isoDayDiff(param, today);
+    return diff !== null && diff > 0 && diff <= SHIPMENT_CATCHUP_DAYS ? param : today;
+}
+
+export type UnsentDraft = { date: string; phase: ShipmentPhase; itemCount: number };
+
+/**
+ * 從 localStorage 的內容找出這個帳號、這個攤位「以前日期」還沒送出的草稿（新的在前）。
+ * 草稿 key 含日期，過了午夜當天頁面就讀不到昨天的草稿，所以要另外找出來提醒補送。
+ * 只有天氣、備註之類而沒有任何數字也沒簽名的草稿不提醒。
+ */
+export function findUnsentDrafts(
+    entries: Iterable<readonly [string, string | null]>,
+    userId: string,
+    locationId: string,
+    today: string,
+): UnsentDraft[] {
+    const prefix = `${SHIPMENT_DRAFT_PREFIX}${userId}:${locationId}:`;
+    const found: UnsentDraft[] = [];
+    for (const [key, raw] of entries) {
+        if (!key.startsWith(prefix)) continue;
+        const m = /^(\d{4}-\d{2}-\d{2}):(out|back)$/.exec(key.slice(prefix.length));
+        if (!m || m[1] === today || resolveShipmentDate(m[1], today) !== m[1]) continue;
+        const d = parseDraft(raw);
+        if (!d) continue;
+        const itemCount = Object.values(d.items).filter((f) => f.qty.trim() !== "" || f.weight.trim() !== "").length;
+        if (itemCount === 0 && !d.signature) continue;
+        found.push({ date: m[1], phase: m[2] as ShipmentPhase, itemCount });
+    }
+    return found.sort((a, b) => (a.date === b.date ? (a.phase === "out" ? -1 : 1) : a.date < b.date ? 1 : -1));
+}
+
 /** 已填幾個「固定品項」（數量或重量有填就算）。 */
 export function countFilledFixed(items: Record<string, ShipmentDraftField>, fixedCodes: readonly string[]): number {
     let n = 0;
